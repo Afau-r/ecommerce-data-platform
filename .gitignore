@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# Environment / secrets
+.env
+kaggle.json
+
+# Data files (raw/processed data not committed — see docs/business_context.md for provenance)
+data/raw/*.csv
+data/processed/*.csv
+!data/raw/.gitkeep
+!data/processed/.gitkeep
+
+# DuckDB
+*.duckdb
+*.duckdb.wal
+
+# dbt
+dbt_project/target/
+dbt_project/logs/
+dbt_project/dbt_packages/
+.user.yml
+
+# IDE / OS
+.vscode/
+.DS_Store
+
+# Reference docs kept locally, not versioned
+project_1_dbt.pdf
