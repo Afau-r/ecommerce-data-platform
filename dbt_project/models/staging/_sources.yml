@@ -1,0 +1,14 @@
+version: 2
+
+sources:
+  - name: raw
+    description: Raw Olist tables loaded 1:1 from CSV via ingestion/load_data.py. No transformations applied.
+    database: ecommerce
+    schema: main
+    tables:
+      - name: raw_customers
+      - name: raw_orders
+      - name: raw_order_items
+      - name: raw_products
+      - name: raw_payments
+      - name: raw_product_category_translation
