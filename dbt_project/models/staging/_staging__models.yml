@@ -1,0 +1,134 @@
+version: 2
+
+models:
+  - name: stg_customers
+    description: "1 fila por customer_id (ver nota en customer_id sobre por qué esto NO es 1 fila por persona real)."
+    columns:
+      - name: customer_id
+        description: "ID de cliente, generado de forma distinta en cada pedido por privacidad. NO usar para detectar clientes recurrentes — usar customer_unique_id."
+        data_tests:
+          - not_null
+          - unique
+
+      - name: customer_unique_id
+        description: "Identificador real y estable de la persona a través de múltiples pedidos. Esta es la columna a usar para análisis de clientes recurrentes."
+        data_tests:
+          - not_null
+
+      - name: customer_zip_code_prefix
+        description: "Primeros 5 dígitos del código postal del cliente (no el código completo)."
+
+      - name: customer_city
+        description: "Ciudad del cliente."
+
+      - name: customer_state
+        description: "Estado brasileño del cliente (código de 2 letras)."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO']
+
+  - name: stg_orders
+    description: "1 fila por pedido."
+    columns:
+      - name: order_id
+        description: "Identificador único del pedido."
+        data_tests:
+          - not_null
+          - unique
+
+      - name: customer_id
+        description: "FK a stg_customers.customer_id."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_customers')
+                field: customer_id
+
+      - name: order_status
+        description: "Estado del pedido en el momento de la extracción del dataset."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['delivered','shipped','canceled','unavailable','invoiced','processing','created','approved']
+
+      - name: order_purchase_at
+        description: "Fecha y hora en que se realizó el pedido."
+        data_tests:
+          - not_null
+
+  - name: stg_order_items
+    description: "1 fila por producto dentro de un pedido. Clave compuesta: order_id + order_item_id."
+    columns:
+      - name: order_id
+        description: "FK a stg_orders.order_id."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
+
+      - name: order_item_id
+        description: "Número de línea del producto dentro del pedido (1, 2, 3...)."
+        data_tests:
+          - not_null
+
+      - name: product_id
+        description: "FK a stg_products.product_id."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_products')
+                field: product_id
+
+      - name: price
+        description: "Precio del producto en esta línea de pedido."
+        data_tests:
+          - not_null
+
+      - name: freight_value
+        description: "Coste de envío de esta línea de pedido."
+        data_tests:
+          - not_null
+
+  - name: stg_products
+    description: "1 fila por producto del catálogo."
+    columns:
+      - name: product_id
+        description: "Identificador único del producto."
+        data_tests:
+          - not_null
+          - unique
+
+      - name: product_category_name
+        description: "Categoría del producto en portugués. Puede ser NULL para algunos productos (limitación conocida del dataset origen)."
+
+  - name: stg_payments
+    description: "1 fila por pago asociado a un pedido (un pedido puede tener 1 o varios pagos)."
+    columns:
+      - name: order_id
+        description: "FK a stg_orders.order_id."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orders')
+                field: order_id
+
+      - name: payment_type
+        description: "Método de pago utilizado."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['credit_card','boleto','voucher','debit_card','not_defined']
+
+      - name: payment_value
+        description: "Importe pagado en esta transacción."
+        data_tests:
+          - not_null

@@ -1,0 +1,100 @@
+version: 2
+
+models:
+  - name: dim_customers
+    description: "Dimensión de clientes, 1 fila por customer_id."
+    columns:
+      - name: customer_id
+        description: "Clave primaria de la dimensión."
+        data_tests:
+          - not_null
+          - unique
+
+      - name: customer_unique_id
+        description: "Identificador real de la persona a través de pedidos. Puede repetirse en esta tabla (varios customer_id distintos para la misma persona)."
+        data_tests:
+          - not_null
+
+      - name: customer_state
+        description: "Estado brasileño del cliente."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['AC','AL','AP','AM','BA','CE','DF','ES','GO','MA','MT','MS','MG','PA','PB','PR','PE','PI','RJ','RN','RS','RO','RR','SC','SP','SE','TO']
+
+  - name: dim_products
+    description: "Dimensión de productos, 1 fila por product_id."
+    columns:
+      - name: product_id
+        description: "Clave primaria de la dimensión."
+        data_tests:
+          - not_null
+          - unique
+
+  - name: dim_date
+    description: "Dimensión de calendario generada, 1 fila por día, cubriendo el rango de order_purchase_at en stg_orders."
+    columns:
+      - name: date_day
+        description: "Clave primaria de la dimensión (fecha del día)."
+        data_tests:
+          - not_null
+          - unique
+
+  - name: fct_sales
+    description: "Tabla de hechos de ventas. Grano: 1 fila por producto dentro de un pedido (order_id + order_item_id). Ver tests/assert_fct_sales_unique_order_item.sql para el test de unicidad de esa clave compuesta."
+    columns:
+      - name: order_id
+        description: "Identificador del pedido (parte de la clave compuesta del grano)."
+        data_tests:
+          - not_null
+
+      - name: order_item_id
+        description: "Número de línea del producto dentro del pedido (parte de la clave compuesta del grano)."
+        data_tests:
+          - not_null
+
+      - name: customer_id
+        description: "FK a dim_customers.customer_id."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+
+      - name: product_id
+        description: "FK a dim_products.product_id."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_products')
+                field: product_id
+
+      - name: order_purchase_date
+        description: "FK a dim_date.date_day."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+
+      - name: order_status
+        description: "Estado del pedido en el momento de la extracción."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['delivered','shipped','canceled','unavailable','invoiced','processing','created','approved']
+
+      - name: price
+        description: "Precio del producto en esta línea (medida aditiva)."
+        data_tests:
+          - not_null
+
+      - name: freight_value
+        description: "Coste de envío de esta línea (medida aditiva)."
+        data_tests:
+          - not_null
