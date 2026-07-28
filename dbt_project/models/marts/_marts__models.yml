@@ -41,6 +41,46 @@ models:
           - not_null
           - unique
 
+  - name: fct_orders
+    description: "Tabla de hechos a grano pedido (1 fila por order_id, siempre — a diferencia de fct_sales, incluye pedidos sin ningún order_item, p. ej. cancelados antes de registrar productos). Usar esta tabla, no fct_sales, para tasa de cancelación o conteo total de pedidos."
+    columns:
+      - name: order_id
+        description: "Clave primaria (grano de esta tabla)."
+        data_tests:
+          - not_null
+          - unique
+
+      - name: customer_id
+        description: "FK a dim_customers.customer_id."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customers')
+                field: customer_id
+
+      - name: order_status
+        description: "Estado del pedido."
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['delivered','shipped','canceled','unavailable','invoiced','processing','created','approved']
+
+      - name: order_purchase_date
+        description: "FK a dim_date.date_day."
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_day
+
+      - name: total_revenue
+        description: "Suma de price + freight_value de los items del pedido. 0 si el pedido no llegó a tener items."
+        data_tests:
+          - not_null
+
   - name: fct_sales
     description: "Tabla de hechos de ventas. Grano: 1 fila por producto dentro de un pedido (order_id + order_item_id). Ver tests/assert_fct_sales_unique_order_item.sql para el test de unicidad de esa clave compuesta."
     columns:
