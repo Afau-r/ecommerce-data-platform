@@ -53,6 +53,8 @@ A few non-obvious calls worth knowing about, in case anything looks unusual:
 - **`fct_orders` exists alongside `fct_sales`** because they answer different business questions at different grains. `fct_sales` is built from `order_items`, so any order with zero items (e.g. canceled before a product was recorded) is invisible in it — this silently under-counted cancellations by ~20% before `fct_orders` (built from `stg_orders` directly, preserving every order) fixed it. A Kimball "family of fact tables": same business process, different grain per question.
 - **DuckDB's single-writer lock is a real constraint once more than one process touches the same `.duckdb` file** — running `dbt` locally and inside a container against the same bind-mounted file at the same time throws `Conflicting lock`. Only one process (local venv *or* container) should hold it at a time.
 - **Airflow's image-wide dependency constraints file isn't always safe to apply to unrelated packages.** Pinning `dbt-duckdb`/`duckdb` against Airflow's own constraints file (meant to protect Airflow's internal dependencies) created an unsatisfiable version conflict — dropped the constraint for this project's own requirements instead.
+- **Two separate Dockerfiles, not one.** `Dockerfile.airflow` (the full `apache/airflow` image) and `Dockerfile.pipeline` (a lightweight `python:3.11-slim` image) serve different runtimes with different needs — bundling the pipeline's dependencies only into the Airflow image would work, but conflates "the orchestrator" with "the thing being orchestrated." The `pipeline` service can build and run standalone, with zero Airflow overhead.
+- **A missing `.dockerignore` broke a build outright**, not just slowed it down: without one, the build context included `airflow/logs/`, which contains a symlink Airflow generates internally that Docker's tar-based context transfer couldn't checksum across the Windows/WSL2 boundary. Excluding `.venv/`, logs, raw CSVs and DuckDB files fixed both the error and a 550MB+/8-minute build context.
 
 ## Orchestration (Airflow)
 
@@ -64,7 +66,7 @@ A few non-obvious calls worth knowing about, in case anything looks unusual:
 
 Honest caveat: the Olist dataset is a static one-time download, so the daily schedule has no real effect *on this project's data* — there's nothing new to ingest each day. The point of this phase was to learn the orchestration pattern (dependencies, retries, observability) so it's ready to plug into a live source later, not because this specific pipeline needed automating.
 
-**Running it**: Airflow is packaged via Docker Compose (`docker-compose.yaml` + `Dockerfile`, extending the official `apache/airflow` image with this project's Python dependencies) — Airflow doesn't run natively on Windows, so this also sidesteps needing WSL2 for it directly.
+**Running it**: Airflow is packaged via Docker Compose (`docker-compose.yaml` + `Dockerfile.airflow`, extending the official `apache/airflow` image with this project's Python dependencies) — Airflow doesn't run natively on Windows, so this also sidesteps needing WSL2 for it directly.
 
 ```bash
 docker compose up -d
@@ -80,6 +82,16 @@ docker compose run --rm airflow-webserver airflow dags test ecommerce_pipeline 2
 ```
 
 This runs both tasks synchronously in one process and prints the full log to the terminal — the same DAG, same code path, without needing gunicorn or a persistent scheduler loop.
+
+## Containerized pipeline (no Airflow required)
+
+The `pipeline` service (`Dockerfile.pipeline`) reproduces the full pipeline — ingestion + `dbt build` — in an isolated, lightweight container, independent of Airflow entirely. This is what actually satisfies reproducibility: anyone can run this without standing up Postgres, a webserver, or a scheduler.
+
+```bash
+docker compose run --rm pipeline
+```
+
+Both the Airflow containers and this one use the same `dbt_profiles/profiles.yml`, mounted read-only relative to wherever each container puts the project — no duplicated config.
 
 ## Getting started
 
@@ -136,12 +148,14 @@ ecommerce-data-platform/
 │   │   └── marts/                # fct_sales, fct_orders, dim_*, + _marts__models.yml (docs/tests)
 │   └── tests/                    # singular tests
 ├── airflow/
-│   ├── dags/
-│   │   └── ecommerce_pipeline_dag.py   # run_ingestion >> dbt_build
-│   └── dbt_profiles/
-│       └── profiles.yml                # dbt profile used inside the Airflow container
-├── Dockerfile                     # apache/airflow image + this project's Python deps
-├── docker-compose.yaml            # Postgres (Airflow metadata) + webserver + scheduler
+│   └── dags/
+│       └── ecommerce_pipeline_dag.py   # run_ingestion >> dbt_build
+├── dbt_profiles/
+│   └── profiles.yml                # shared dbt profile (Airflow + standalone pipeline)
+├── Dockerfile.airflow             # apache/airflow image + this project's Python deps
+├── Dockerfile.pipeline            # lightweight standalone image: ingestion + dbt build
+├── .dockerignore
+├── docker-compose.yaml            # postgres + airflow (webserver/scheduler) + pipeline
 ├── docs/
 │   └── business_context.md
 └── README.md
@@ -161,7 +175,7 @@ Progress follows an 11-phase roadmap, gated at **Milestone 1**.
 | 6 | Model staging / intermediate / marts | ✅ Done |
 | 7 | Tests, documentation, lineage | ✅ Done |
 | 8 | Orchestrate with Airflow | ✅ Done |
-| 9 | Containerize with Docker | 🔄 Partially done (Airflow itself is containerized; ingestion/dbt aren't yet packaged standalone) |
+| 9 | Containerize with Docker | ✅ Done |
 | 10 | Git workflow & CI/CD | ⬜ Not started |
 | 11 | Evolve towards cloud | ⬜ Not started |
 
