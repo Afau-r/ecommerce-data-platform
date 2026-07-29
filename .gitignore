@@ -25,6 +25,9 @@ dbt_project/dbt_packages/
 logs/
 .user.yml
 
+# Airflow
+airflow/logs/
+
 # IDE / OS
 .vscode/
 .DS_Store
