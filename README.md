@@ -4,7 +4,7 @@ A hands-on Data Engineering / Analytics Engineering learning project: an end-to-
 
 This is project 1 of a portfolio series aimed at mastering the modern data engineering stack: Python, SQL, DuckDB, dbt, Airflow, Docker and GitHub Actions.
 
-**Status: Milestone 1 complete** — Python ingestion → DuckDB → dbt (staging/intermediate/marts) → tests → documentation, all working end to end locally. Airflow, Docker, CI/CD and cloud are deliberately out of scope until this local foundation is solid (see [Roadmap](#roadmap)).
+**Status: Milestone 1 complete + orchestrated with Airflow** — Python ingestion → DuckDB → dbt (staging/intermediate/marts) → tests → documentation, all working end to end locally, now wrapped in an Airflow DAG running via Docker Compose. CI/CD and cloud are still out of scope (see [Roadmap](#roadmap)).
 
 ## Business context
 
@@ -49,7 +49,37 @@ A few non-obvious calls worth knowing about, in case anything looks unusual:
 - **`customer_id` ≠ real customer identity.** Olist issues a new `customer_id` per order for privacy; the stable person-level identifier is `customer_unique_id`. Documented directly on the column so "repeat customer" analysis doesn't silently use the wrong key.
 - **`source()` vs `ref()`**: `source()` points at the `raw_*` tables (created by Python, outside dbt); `ref()` points at other dbt models. This is what gives dbt its automatic dependency graph / lineage.
 - **Materialization**: staging and intermediate are `view`s (always fresh, cheap); marts are `table`s (what BI/analysts query, worth persisting).
-- **Testing**: 49 tests total — generic tests (`not_null`, `unique`, `accepted_values`, `relationships`) declared in YAML per layer, plus one singular test (`tests/assert_fct_sales_unique_order_item.sql`) enforcing the fact table's composite-key grain, which generic tests can't express on their own.
+- **Testing**: 60 tests total — generic tests (`not_null`, `unique`, `accepted_values`, `relationships`) declared in YAML per layer, plus one singular test (`tests/assert_fct_sales_unique_order_item.sql`) enforcing the fact table's composite-key grain, which generic tests can't express on their own.
+- **`fct_orders` exists alongside `fct_sales`** because they answer different business questions at different grains. `fct_sales` is built from `order_items`, so any order with zero items (e.g. canceled before a product was recorded) is invisible in it — this silently under-counted cancellations by ~20% before `fct_orders` (built from `stg_orders` directly, preserving every order) fixed it. A Kimball "family of fact tables": same business process, different grain per question.
+- **DuckDB's single-writer lock is a real constraint once more than one process touches the same `.duckdb` file** — running `dbt` locally and inside a container against the same bind-mounted file at the same time throws `Conflicting lock`. Only one process (local venv *or* container) should hold it at a time.
+- **Airflow's image-wide dependency constraints file isn't always safe to apply to unrelated packages.** Pinning `dbt-duckdb`/`duckdb` against Airflow's own constraints file (meant to protect Airflow's internal dependencies) created an unsatisfiable version conflict — dropped the constraint for this project's own requirements instead.
+
+## Orchestration (Airflow)
+
+**What Airflow does here, and what it doesn't**: Python and dbt still do all the actual work (extract/load, transform). Airflow does none of that — it only decides *when* and *in what order* those two steps run, and watches whether they succeeded. Before this, running the pipeline meant typing `python ingestion/load_data.py` then `dbt build` yourself, in that order, whenever you remembered to. The DAG (`airflow/dags/ecommerce_pipeline_dag.py`) replaces that manual sequencing with:
+
+- **Guaranteed ordering**: `dbt_build` cannot start until `run_ingestion` finishes successfully (`run_ingestion >> dbt_build`).
+- **Automatic retries**: each task retries twice (5 min apart) before being marked failed, instead of failing silently.
+- **A schedule** (`@daily`) and a run history — in a real setting with a live/incremental data source, this is what keeps the warehouse fresh without a human remembering to run anything.
+
+Honest caveat: the Olist dataset is a static one-time download, so the daily schedule has no real effect *on this project's data* — there's nothing new to ingest each day. The point of this phase was to learn the orchestration pattern (dependencies, retries, observability) so it's ready to plug into a live source later, not because this specific pipeline needed automating.
+
+**Running it**: Airflow is packaged via Docker Compose (`docker-compose.yaml` + `Dockerfile`, extending the official `apache/airflow` image with this project's Python dependencies) — Airflow doesn't run natively on Windows, so this also sidesteps needing WSL2 for it directly.
+
+```bash
+docker compose up -d
+```
+
+Then open `http://localhost:8080` (`admin` / `admin`) to see and trigger the `ecommerce_pipeline` DAG.
+
+**On resource-constrained machines**: running Postgres + the Airflow scheduler + the webserver's gunicorn workers concurrently needs meaningfully more RAM/CPU than a typical 8GB laptop has to spare — the webserver can time out on boot (`No response from gunicorn master`) even after cutting worker count and raising the timeout. If that happens, the DAG logic can still be fully validated without the webserver, using Airflow's own CLI test runner in a disposable container:
+
+```bash
+docker compose stop airflow-webserver airflow-scheduler
+docker compose run --rm airflow-webserver airflow dags test ecommerce_pipeline 2026-07-29
+```
+
+This runs both tasks synchronously in one process and prints the full log to the terminal — the same DAG, same code path, without needing gunicorn or a persistent scheduler loop.
 
 ## Getting started
 
@@ -103,8 +133,15 @@ ecommerce-data-platform/
 │   ├── models/
 │   │   ├── staging/              # stg_*, 1:1 with sources, + _staging__models.yml (docs/tests)
 │   │   ├── intermediate/         # int_*, joins & grain resolution
-│   │   └── marts/                # fct_sales, dim_*, + _marts__models.yml (docs/tests)
+│   │   └── marts/                # fct_sales, fct_orders, dim_*, + _marts__models.yml (docs/tests)
 │   └── tests/                    # singular tests
+├── airflow/
+│   ├── dags/
+│   │   └── ecommerce_pipeline_dag.py   # run_ingestion >> dbt_build
+│   └── dbt_profiles/
+│       └── profiles.yml                # dbt profile used inside the Airflow container
+├── Dockerfile                     # apache/airflow image + this project's Python deps
+├── docker-compose.yaml            # Postgres (Airflow metadata) + webserver + scheduler
 ├── docs/
 │   └── business_context.md
 └── README.md
@@ -123,8 +160,8 @@ Progress follows an 11-phase roadmap, gated at **Milestone 1**.
 | 5 | Create dbt project | ✅ Done |
 | 6 | Model staging / intermediate / marts | ✅ Done |
 | 7 | Tests, documentation, lineage | ✅ Done |
-| 8 | Orchestrate with Airflow | ⬜ Next |
-| 9 | Containerize with Docker | ⬜ Not started |
+| 8 | Orchestrate with Airflow | ✅ Done |
+| 9 | Containerize with Docker | 🔄 Partially done (Airflow itself is containerized; ingestion/dbt aren't yet packaged standalone) |
 | 10 | Git workflow & CI/CD | ⬜ Not started |
 | 11 | Evolve towards cloud | ⬜ Not started |
 
