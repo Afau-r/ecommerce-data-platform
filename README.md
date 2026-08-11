@@ -4,7 +4,7 @@ A hands-on Data Engineering / Analytics Engineering learning project: an end-to-
 
 This is project 1 of a portfolio series aimed at mastering the modern data engineering stack: Python, SQL, DuckDB, dbt, Airflow, Docker and GitHub Actions.
 
-**Status: Milestone 1 complete + orchestrated with Airflow** — Python ingestion → DuckDB → dbt (staging/intermediate/marts) → tests → documentation, all working end to end locally, now wrapped in an Airflow DAG running via Docker Compose. CI/CD and cloud are still out of scope (see [Roadmap](#roadmap)).
+**Status: phases 1-10 complete** — Python ingestion → DuckDB → dbt (staging/intermediate/marts) → tests → documentation, orchestrated with Airflow, containerized, and every change to `main` gated by a required GitHub Actions check (`dbt build` against sampled fixture data). Only cloud migration (phase 11) is still out of scope (see [Roadmap](#roadmap)).
 
 ## Business context
 
@@ -55,6 +55,8 @@ A few non-obvious calls worth knowing about, in case anything looks unusual:
 - **Airflow's image-wide dependency constraints file isn't always safe to apply to unrelated packages.** Pinning `dbt-duckdb`/`duckdb` against Airflow's own constraints file (meant to protect Airflow's internal dependencies) created an unsatisfiable version conflict — dropped the constraint for this project's own requirements instead.
 - **Two separate Dockerfiles, not one.** `Dockerfile.airflow` (the full `apache/airflow` image) and `Dockerfile.pipeline` (a lightweight `python:3.11-slim` image) serve different runtimes with different needs — bundling the pipeline's dependencies only into the Airflow image would work, but conflates "the orchestrator" with "the thing being orchestrated." The `pipeline` service can build and run standalone, with zero Airflow overhead.
 - **A missing `.dockerignore` broke a build outright**, not just slowed it down: without one, the build context included `airflow/logs/`, which contains a symlink Airflow generates internally that Docker's tar-based context transfer couldn't checksum across the Windows/WSL2 boundary. Excluding `.venv/`, logs, raw CSVs and DuckDB files fixed both the error and a 550MB+/8-minute build context.
+- **CI runs against a derived sample, never the real licensed dataset** — the fixture generator preserves foreign keys (same order IDs across orders/items/payments) specifically so `relationships` tests still pass against a fraction of the data, not just `not_null`/`unique`.
+- **"Require approvals" branch protection would have locked out a solo-maintainer repo** — with no other collaborator able to approve, every PR would be permanently unmergeable. Required status checks (the CI check) enforce quality without needing a second person.
 
 ## Orchestration (Airflow)
 
@@ -92,6 +94,18 @@ docker compose run --rm pipeline
 ```
 
 Both the Airflow containers and this one use the same `dbt_profiles/profiles.yml`, mounted read-only relative to wherever each container puts the project — no duplicated config.
+
+## Git workflow & CI/CD
+
+All changes land on `main` through a Pull Request — direct pushes to `main` are blocked by a GitHub branch protection rule, and merging is blocked until the CI check passes.
+
+**CI** (`.github/workflows/dbt-ci.yml`) runs on every push/PR: installs dependencies, loads a small sampled dataset, runs the ingestion script, then `dbt build`. If any model or test fails, the check fails and the PR can't be merged (verified deliberately — see [Key design decisions](#key-design-decisions)).
+
+**Why sampled fixture data, not the real dataset**: the real CSVs are gitignored (third-party, licensed via Kaggle) and Actions runners start with an empty checkout — there's nothing for `dbt build` to run against otherwise. `scripts/generate_ci_fixtures.py` derives ~200 orders and every referentially-linked row (customers, items, payments, products) from the local `ecommerce.duckdb`, committed under `tests/fixtures/`. Regenerate it after any schema change to the raw tables.
+
+```bash
+python scripts/generate_ci_fixtures.py
+```
 
 ## Getting started
 
@@ -156,10 +170,22 @@ ecommerce-data-platform/
 ├── Dockerfile.pipeline            # lightweight standalone image: ingestion + dbt build
 ├── .dockerignore
 ├── docker-compose.yaml            # postgres + airflow (webserver/scheduler) + pipeline
+├── .github/
+│   └── workflows/
+│       └── dbt-ci.yml              # CI: ingestion + dbt build against fixture data
+├── scripts/
+│   └── generate_ci_fixtures.py     # derives tests/fixtures/ from local ecommerce.duckdb
+├── tests/
+│   └── fixtures/                   # small, FK-consistent CSV sample used only by CI
 ├── docs/
 │   └── business_context.md
+├── agents/                        # parallel track: agentic AI tooling over this platform, see agents/README.md
 └── README.md
 ```
+
+## Agents track
+
+A parallel track exploring how agentic AI tooling integrates with this platform (MCP server over the marts, an NL-to-SQL agent, a data quality agent) — separate from the core 11-phase roadmap below. See [`agents/README.md`](agents/README.md).
 
 ## Roadmap
 
@@ -176,7 +202,7 @@ Progress follows an 11-phase roadmap, gated at **Milestone 1**.
 | 7 | Tests, documentation, lineage | ✅ Done |
 | 8 | Orchestrate with Airflow | ✅ Done |
 | 9 | Containerize with Docker | ✅ Done |
-| 10 | Git workflow & CI/CD | ⬜ Not started |
+| 10 | Git workflow & CI/CD | ✅ Done |
 | 11 | Evolve towards cloud | ⬜ Not started |
 
 ## Data source
